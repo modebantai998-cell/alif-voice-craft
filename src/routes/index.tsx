@@ -1,23 +1,91 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute } from '@tanstack/react-router';
+import { useServerFn } from '@tanstack/react-start';
+import { queryOptions, useMutation, useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
+import { ArrowRight, AudioLines, BadgeCheck, Check, CheckCircle2, ChevronDown, CircleHelp, Cloud, Fish, Headphones, KeyRound, LoaderCircle, LockKeyhole, MessageSquare, Mic, Pencil, Play, Plus, Send, ShieldCheck, Sparkles, Trash2, X, Zap } from 'lucide-react';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog';
+import { Slider } from '../components/ui/slider';
+import { Waveform, VoicePlayer, type ActiveAudio } from '../components/voice-player';
+import { clearHistory, generateVoice, getStudio, initStudio, loadAudio, saveStudio } from '../lib/voice.functions';
+import { defaultSettings, type Settings, type Voice } from '../lib/voice-schema';
+import portrait from '../assets/alif-portrait.asset.json';
 
-// The home route ships no og:image, so serve-time hosting can inject the
-// project's social preview (explicit og:image or latest screenshot).
-export const Route = createFileRoute("/")({
+const studioOptions = () => queryOptions({ queryKey: ['voice-studio'], queryFn: () => getStudio(), staleTime: 15000 });
+export const Route = createFileRoute('/')({
+  head: () => ({ meta: [{ title: 'Alif Voice Aks — Ubah Teks Jadi Suara AI' }, { name: 'description', content: 'Studio text-to-speech pribadi dengan Fish Audio. Buat suara natural, simpan riwayat, dan unduh MP3.' }, { property: 'og:title', content: 'Alif Voice Aks — Suara AI yang Natural' }, { property: 'og:description', content: 'Tulis, pilih suara, dan wujudkan cerita Anda dengan Fish Audio.' }, { property: 'og:type', content: 'website' }, { name: 'twitter:card', content: 'summary_large_image' }] }),
+  loader: ({ context }) => context.queryClient.ensureQueryData(studioOptions()),
   component: Index,
+  pendingComponent: () => <div className="page-loading"><AudioLines/>Menyiapkan studio Anda…</div>,
+  errorComponent: ({ reset }) => <div className="page-loading"><h1>Studio belum dapat dimuat</h1><p>Coba muat ulang halaman untuk menghubungkan penyimpanan pribadi.</p><button className="primary-button" onClick={() => { location.reload(); reset(); }}>Muat ulang</button></div>,
+  notFoundComponent: () => <div className="page-loading">Halaman tidak ditemukan.</div>,
 });
-
-// IMPORTANT: Replace this placeholder. See ./README.md for routing conventions.
+const presets = [
+  { name: 'Alif', description: 'Tegas · Hangat · Indonesia', initial: 'A', style: 'alif' },
+  { name: 'Aira', description: 'Ceria · Natural · Indonesia', initial: 'Ai', style: 'aira' },
+  { name: 'Raka', description: 'Tenang · Jelas · Indonesia', initial: 'R', style: 'raka' },
+  { name: 'Nara', description: 'Narasi · Lembut · Indonesia', initial: 'N', style: 'nara' },
+];
 function Index() {
-  return (
-    <div
-      className="flex min-h-screen items-center justify-center"
-      style={{ backgroundColor: "#fcfbf8" }}
-    >
-      <img
-        data-lovable-blank-page-placeholder="REMOVE_THIS"
-        src="https://cdn.gpteng.co/blank-app-v1.svg"
-        alt="Your app will live here!"
-      />
-    </div>
-  );
+  const { data } = useSuspenseQuery(studioOptions());
+  const queryClient = useQueryClient();
+  const [settings, setSettings] = useState<Settings>(data.settings);
+  const [voices, setVoices] = useState<Voice[]>(data.voices);
+  const [text, setText] = useState('');
+  const [notice, setNotice] = useState('');
+  const [activeAudio, setActiveAudio] = useState<ActiveAudio | null>(null);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  const [clearOpen, setClearOpen] = useState(false);
+  const [voiceName, setVoiceName] = useState('');
+  const [voiceId, setVoiceId] = useState('');
+  const initFn = useServerFn(initStudio);
+  const saveFn = useServerFn(saveStudio);
+  const generateFn = useServerFn(generateVoice);
+  const audioFn = useServerFn(loadAudio);
+  const clearFn = useServerFn(clearHistory);
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ['voice-studio'] });
+  const init = useMutation({ mutationFn: initFn, onSuccess: refresh, onError: () => setNotice('Penyimpanan pribadi belum siap. Coba muat ulang halaman.') });
+  const save = useMutation({ mutationFn: saveFn, onSuccess: async () => { await refresh(); }, onError: () => setNotice('Pengaturan belum tersimpan. Coba lagi.') });
+  const generate = useMutation({ mutationFn: generateFn, onSuccess: async result => { if (result.error) setNotice(result.error); else if (result.audio) { setActiveAudio({ base64: result.audio, name: voices.find(v => v.name === settings.selectedVoice)?.name ?? 'Suara Default Fish Audio', model: settings.model, text }); setText(''); setNotice('Suara berhasil dibuat dan tersimpan permanen.'); } await refresh(); }, onError: () => setNotice('Suara belum dapat dibuat. Coba lagi atau muat ulang halaman.') });
+  const audio = useMutation({ mutationFn: audioFn, onSuccess: result => { if (result.audio_base64) { setActiveAudio({ base64: result.audio_base64, name: result.voice_name, model: result.model, text: result.text }); setNotice('Audio riwayat siap diputar.'); } else setNotice(result.error ?? 'Audio belum selesai dibuat.'); }, onError: () => setNotice('Audio riwayat belum dapat dimuat.') });
+  const clear = useMutation({ mutationFn: clearFn, onSuccess: async () => { setClearOpen(false); setActiveAudio(null); await refresh(); setNotice('Riwayat chat telah dihapus.'); }, onError: () => setNotice('Riwayat belum dapat dihapus.') });
+  useEffect(() => { if (!data.ready && init.status === 'idle') init.mutate({}); }, [data.ready, init.status]);
+  useEffect(() => { setSettings(data.settings); setVoices(data.voices); }, [data.settings, data.voices]);
+  useEffect(() => { if (notice) { const timer = setTimeout(() => setNotice(''), 7000); return () => clearTimeout(timer); } return undefined; }, [notice]);
+  const connectedVoice = voices.find(v => v.name === settings.selectedVoice);
+  const allVoices = [...presets, ...voices.filter(v => !presets.some(p => p.name === v.name)).map(v => ({ name: v.name, description: v.description, initial: v.name.slice(0,2), style: 'custom' }))];
+  function persist(next: Settings, nextVoices = voices) { setSettings(next); setVoices(nextVoices); save.mutate({ data: { settings: next, voices: nextVoices } }); }
+  function openVoice(name = '') { setVoiceName(name); setVoiceId(voices.find(v => v.name === name)?.referenceId ?? ''); setVoiceOpen(true); }
+  function submitVoice() {
+    if (!voiceName.trim() || !/^[a-zA-Z0-9_-]{6,100}$/.test(voiceId.trim())) { setNotice('Isi nama suara dan Voice ID Fish Audio yang valid (minimal 6 karakter).'); return; }
+    const nextVoices = [...voices.filter(v => v.name !== voiceName.trim()), { name: voiceName.trim(), referenceId: voiceId.trim(), description: 'Suara kustom · Indonesia' }];
+    if (nextVoices.length > 30) { setNotice('Maksimum 30 suara kustom.'); return; }
+    persist({ ...settings, selectedVoice: voiceName.trim() }, nextVoices); setVoiceOpen(false);
+  }
+  function submit() { if (!text.trim()) { setNotice('Tulis pesan terlebih dahulu.'); return; } generate.mutate({ data: { text, settings } }); }
+  return <div className="voice-site">
+    <header className="site-header"><div className="header-inner"><a className="brand" href="#beranda" aria-label="Alif Voice Aks Beranda"><span className="brand-mark"><AudioLines size={31}/></span><span><strong>Alif Voice <em>Aks</em></strong><small>Text to Speech <span>•</span> Fish Audio</small></span></a><nav aria-label="Navigasi utama"><a className="active" href="#beranda">Beranda</a><a href="#suara">Suara</a><a href="#model">Model</a><button onClick={() => setGuideOpen(true)}>Panduan</button></nav><div className="header-right"><div className="powered"><Fish size={26}/><span>Powered by<strong>Fish Audio</strong></span></div><div className="header-avatar"><img src={portrait.url} width={42} height={42} alt="Ilustrasi Alif"/><span><Check size={9}/></span></div></div></div></header>
+    <main id="beranda" className="studio-layout">
+      <section className="intro-column"><div className="eyebrow"><span/> STUDIO SUARA AI PRIBADI</div><h1>Ubah Teks Jadi<br/><span>Suara AI yang<br className="desktop-break"/> Natural</span><Sparkles className="heading-sparkle" size={26}/></h1><div className="orange-underline"/><p className="intro-description">Ketik teks apa pun, pilih suara favoritmu, dan hasilkan audio berkualitas tinggi dengan Fish Audio dalam hitungan detik.</p><div className="feature-pills"><span><Mic size={12}/>Natural & Ekspresif</span><span><Zap size={12}/>Cepat & Mudah</span><span><ShieldCheck size={12}/>Aman & Privat</span></div>
+        <div className="featured-voice panel glow-panel"><div className="featured-top"><img src={portrait.url} alt="Ilustrasi suara Alif" width={87} height={106}/><div><span className="tiny-label">SUARA UTAMA</span><h3>Alif <BadgeCheck size={15}/></h3><p>Tegas & Natural</p><Waveform compact/></div></div><div className="featured-bottom"><span><span className="status-dot"/> Indonesia</span><span className="tiny-label">VOICE STUDIO <AudioLines size={18}/></span></div></div>
+        <div className="private-card panel"><MessageSquare size={19}/><div><strong>Ruang untuk suaramu.</strong><p>Uji coba pribadi. Dari ide sederhana jadi suara yang bermakna.</p></div><ShieldCheck size={21}/></div>
+        <div className="intro-bottom"><div className="mini-wave"><AudioLines size={18}/> DIBUAT UNTUK KREATOR</div><p>Cerita Anda. Suara Anda.<br/><span>Tanpa batas kreativitas.</span></p></div>
+      </section>
+      <section className="workspace-column">
+        <div className="key-panel panel glow-panel"><div className="section-heading"><span className="icon-frame"><KeyRound size={22}/></span><h2>API Key Fish Audio</h2><span className={`status-badge ${data.keyReady ? 'connected' : ''}`}>{data.keyReady ? 'Terhubung' : 'Belum diatur'}</span><button className="icon-button" aria-label="Panduan API key" onClick={() => setGuideOpen(true)}><CircleHelp size={16}/></button></div><div className="secure-key"><KeyRound size={16}/><span>Kunci tersimpan aman di pengaturan rahasia</span><ShieldCheck size={18}/></div><div className="key-caption"><span><LockKeyhole size={11}/> Nilai API key tidak pernah ditampilkan</span><span><CheckCircle2 size={11}/> Server-side</span></div></div>
+        <section className="chat-panel panel" aria-labelledby="chat-title"><div className="chat-heading"><span className="icon-frame"><MessageSquare size={21}/></span><div><h2 id="chat-title">Chat Uji Coba Pribadi <span className="private-indicator"><i/>Privat</span></h2><p>Tulis untuk didengar. Hanya untuk Anda.</p></div><button className="outline-button clear-button" onClick={() => setClearOpen(true)} disabled={!data.ready || !data.messages.length}><Trash2 size={12}/>Hapus Chat</button></div>
+          <div className="chat-messages"><div className="chat-day"><span/>STUDIO PRIBADI ANDA<span/></div><div className="welcome-message"><span className="assistant-avatar"><AudioLines size={19}/></span><div className="chat-bubble"><strong>Selamat datang di Alif Voice Aks 👋</strong><p>Ayo wujudkan ide Anda jadi suara. Tulis pesan di bawah, pilih suara, lalu dengarkan hasilnya.</p><span className="bubble-caption"><Sparkles size={11}/> Setiap kata punya suara.</span></div></div>{data.messages.length === 0 ? <div className="chat-empty"><div><Headphones size={27}/></div><strong>Suara pertama dimulai dari satu pesan.</strong><p>Coba: “Halo semuanya! Selamat datang<br/>di cerita baru kita hari ini.”</p><button onClick={() => setText('Halo semuanya! Selamat datang di cerita baru kita hari ini.')} className="example-button">Gunakan contoh <ArrowRight size={12}/></button></div> : data.messages.map(message => <div className="user-message" key={message.id}><div className="chat-bubble"><p>{message.text}</p><span className="message-meta">{message.voice_name} · {message.model}</span>{message.error ? <span className="message-error">{message.error}</span> : <button className="message-audio" disabled={audio.isPending} onClick={() => audio.mutate({ data: { id: message.id } })}><span className="small-play"><Play size={12} fill="currentColor"/></span><Waveform compact/><span>Dengarkan</span></button>}</div><img src={portrait.url} alt="Anda" width={30} height={30}/></div>)}{generate.isPending && <div className="generating-message"><LoaderCircle className="spin" size={16}/> Fish Audio sedang mengubah pesan jadi suara…</div>}{data.hasMore && <p className="chat-history-note">20 pesan terbaru ditampilkan. Semua audio sebelumnya tetap tersimpan.</p>}</div>
+          <div className="chat-security"><Cloud size={12}/>{data.ready ? 'Riwayat tersimpan permanen di Lovable Cloud' : 'Menyiapkan penyimpanan pribadi…'}</div><div className="composer"><div className="composer-top"><span className="composer-icon"><MessageSquare size={18}/></span><textarea aria-label="Pesan uji coba suara" placeholder="Ketik pesan untuk diuji jadi suara…" value={text} maxLength={2000} onChange={e => setText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (data.ready && !generate.isPending) submit(); } }} rows={2}/><span className="character-count">{text.length}/2000</span></div><div className="composer-bottom"><span><span className="status-dot"/>Voice aktif: <strong>{settings.selectedVoice}</strong><ChevronDown size={12}/></span><button className="primary-button" disabled={!data.ready || generate.isPending || save.isPending} onClick={submit}>{generate.isPending ? <LoaderCircle className="spin" size={14}/> : <Send size={14}/>}Kirim & Jadi Audio</button></div></div><p className="chat-footnote">{connectedVoice ? 'Setiap pesan diubah jadi audio Fish Audio dengan suara Anda.' : 'Belum ada Voice ID: audio memakai suara default Fish Audio.'}</p>
+        </section>
+        <section id="model" className="model-panel panel"><div className="model-choice"><h2><Sparkles size={16}/>Pilih Model <ChevronDown size={12}/></h2><div className="model-options">{(['s3-pro-free','s3-pro']).map(model => <button key={model} disabled={!data.ready || save.isPending} className={`model-option ${settings.model === model ? 'selected' : ''}`} onClick={() => persist({ ...settings, model })}><span><i/>{model}<small>{model === 's3-pro-free' ? 'FREE' : 'PRO'}</small></span><p>{model === 's3-pro-free' ? 'Gratis · Cocok untuk uji coba' : 'Kualitas Pro · Lebih Natural'}</p></button>)}</div></div><div className="parameters"><label htmlFor="speed">Kecepatan <span>{settings.speed.toFixed(1)}x</span></label><Slider id="speed" aria-label="Kecepatan suara" min={0.5} max={2} step={0.1} value={[settings.speed]} disabled={!data.ready || save.isPending} onValueChange={v => setSettings({ ...settings, speed: v[0] ?? 1 })} onValueCommit={v => persist({ ...settings, speed: v[0] ?? 1 })}/><label htmlFor="stability">Emosi / Stabilitas <span>{settings.stability < 0.4 ? 'Ekspresif' : settings.stability > 0.7 ? 'Stabil' : 'Seimbang'}</span></label><Slider id="stability" aria-label="Stabilitas suara" min={0} max={1} step={0.1} value={[settings.stability]} disabled={!data.ready || save.isPending} onValueChange={v => setSettings({ ...settings, stability: v[0] ?? 0.5 })} onValueCommit={v => persist({ ...settings, stability: v[0] ?? 0.5 })}/></div></section>
+        <section id="suara" className="voices-panel panel"><div className="voices-heading"><div><h2>Tambah Voice ID</h2><p>Personalisasi suara dari library Fish Audio</p></div><button className="primary-button add-button" disabled={!data.ready || save.isPending} onClick={() => openVoice()}><Plus size={14}/>Tambah</button></div><div className="voice-table-head"><span>NAMA SUARA</span><span>VOICE ID</span></div>{allVoices.map(voice => { const savedVoice = voices.find(v => v.name === voice.name); return <div key={voice.name} className={`voice-row ${settings.selectedVoice === voice.name ? 'selected' : ''}`}><button className="voice-select" disabled={!data.ready || save.isPending} onClick={() => persist({ ...settings, selectedVoice: voice.name })}>{voice.name === 'Alif' ? <img src={portrait.url} alt="" width={30} height={30}/> : <span className={`voice-initial ${voice.style}`}>{voice.initial}</span>}<span><strong>{voice.name}{voice.name === 'Alif' && <Sparkles size={10}/>}</strong><small>{voice.description}</small></span></button><button className="voice-id-button" disabled={!data.ready || save.isPending} onClick={() => openVoice(voice.name)}>{savedVoice ? <><CheckCircle2 size={12}/>Terhubung</> : <>Hubungkan ID<Pencil size={11}/></>}</button><button className="voice-radio" aria-label={`Pilih suara ${voice.name}`} disabled={!data.ready || save.isPending} onClick={() => persist({ ...settings, selectedVoice: voice.name })}><span>{settings.selectedVoice === voice.name && <i/>}</span></button>{savedVoice && <button className="icon-button" aria-label={`Hapus Voice ID ${voice.name}`} onClick={() => persist(settings, voices.filter(v => v.name !== voice.name))} disabled={save.isPending}><Trash2 size={12}/></button>}</div>; })}<button className="generate-button" onClick={submit} disabled={!data.ready || generate.isPending || save.isPending}>{generate.isPending ? <LoaderCircle className="spin" size={23}/> : <AudioLines size={24}/>} {generate.isPending ? 'Membuat Suara…' : 'Generate Suara'}<ArrowRight size={19}/></button><div className="generate-caption"><span>MP3 berkualitas tinggi</span><span>•</span><span>Siap untuk kreativitas Anda</span></div></section>
+      </section>
+      <VoicePlayer audio={activeAudio} onNotice={setNotice}/>
+    </main>
+    <footer className="site-footer"><span>© 2026 Alif Voice Aks <i>•</i> Dibuat dengan <span className="footer-heart">♥</span> untuk kreator Indonesia.</span><span><ShieldCheck size={12}/>Privat & Aman <i>•</i><Cloud size={12}/>Tersimpan Permanen</span></footer>
+    {notice && <div className="notice" role="status"><CircleHelp size={18}/><span>{notice}</span><button aria-label="Tutup pemberitahuan" onClick={() => setNotice('')}><X size={15}/></button></div>}
+    <Dialog open={guideOpen} onOpenChange={setGuideOpen}><DialogContent className="studio-dialog"><DialogTitle><Sparkles className="text-primary"/>Panduan Alif Voice Aks</DialogTitle><DialogDescription>Mulai membuat suara natural dalam tiga langkah.</DialogDescription><ol className="guide-steps"><li><span>01</span><div><strong>Hubungkan suara Anda</strong><p>Salin Voice ID dari library Fish Audio, klik “Hubungkan ID”, lalu simpan. Tanpa ID, suara default Fish Audio digunakan.</p></div></li><li><span>02</span><div><strong>Tulis dan pilih model</strong><p>Tulis sampai 2.000 karakter. s3-pro-free untuk uji coba; s3-pro memakai saldo Fish Audio. Sesuaikan kecepatan dan stabilitas.</p></div></li><li><span>03</span><div><strong>Generate, dengarkan, simpan</strong><p>Audio dan pesan disimpan permanen. Klik audio di chat untuk memuatnya kembali, lalu unduh MP3 atau bagikan file.</p></div></li></ol><div className="tip-box"><LockKeyhole size={18}/><p>Kunci API hanya di pengaturan rahasia proyek, bukan di website. Riwayat terkait sesi pribadi perangkat ini. Menghapus cookie dapat membuat akses ke riwayat hilang; unduh audio penting Anda.</p></div><p className="dialog-caption">Batas uji coba: 20 audio per sesi per hari dan jeda 10 detik. Batas studio bersama: 100 audio per hari.</p><button className="primary-button" onClick={() => setGuideOpen(false)}>Mengerti, mulai berkarya<ArrowRight size={15}/></button></DialogContent></Dialog>
+    <Dialog open={voiceOpen} onOpenChange={setVoiceOpen}><DialogContent className="studio-dialog"><DialogTitle><Mic className="text-primary"/>Tambah Suara Fish Audio</DialogTitle><DialogDescription>Masukkan Voice ID dari library atau model suara milik Anda. Ini bukan API key.</DialogDescription><label className="form-label" htmlFor="voice-name">Nama suara</label><input id="voice-name" className="studio-input" value={voiceName} onChange={e => setVoiceName(e.target.value)} maxLength={40} placeholder="Contoh: Alif"/><label className="form-label" htmlFor="voice-id">Voice ID Fish Audio</label><input id="voice-id" className="studio-input" value={voiceId} onChange={e => setVoiceId(e.target.value)} maxLength={100} placeholder="Salin Voice ID dari Fish Audio"/><button className="primary-button" disabled={save.isPending} onClick={submitVoice}><Check size={15}/>Simpan suara</button></DialogContent></Dialog>
+    <Dialog open={clearOpen} onOpenChange={setClearOpen}><DialogContent className="studio-dialog"><DialogTitle>Hapus riwayat pribadi?</DialogTitle><DialogDescription>Semua pesan dan audio dalam sesi ini akan dihapus permanen. Unduh audio penting sebelum melanjutkan.</DialogDescription><div className="dialog-actions"><button className="outline-button" onClick={() => setClearOpen(false)}>Batal</button><button className="primary-button" disabled={clear.isPending} onClick={() => clear.mutate({})}><Trash2 size={15}/>Ya, hapus riwayat</button></div></DialogContent></Dialog>
+  </div>;
 }

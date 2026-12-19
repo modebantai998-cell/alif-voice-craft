@@ -45,3 +45,7 @@ Common findings:
   handler.
 - Component defined inside a component: move it to module level.
 - File over 600 lines: move a component, hook or helper into its own file.
+
+## Voice studio architecture
+- Private guest data uses an encrypted HttpOnly session with a server-minted owner UUID; every privileged operation scopes to that owner, so visitors cannot select another session.
+- Fish Audio credentials are read only inside server handlers; generation, permanent audio and settings stay in Lovable Cloud, preventing credential exposure and browser-only data loss.
